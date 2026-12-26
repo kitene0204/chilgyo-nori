@@ -20,8 +20,8 @@ import {
   checkCoverageWin,
 } from './geometry.js';
 import { STAGES, PUZZLES, getStageById, getPuzzlesByStage, getPuzzleById } from './puzzles.js';
-import { VoiceEngine } from './voice.js';
-import { SocraticCoach } from './socratic.js';
+import { VoiceEngine, NEURAL_VOICE_URI } from './voice.js';
+import { SocraticCoach, PIECE_TYPE_LABELS, FIXED_UI_LINES } from './socratic.js';
 import { SoundEngine } from './sound.js';
 import { ConfettiCannon } from './confetti.js';
 
@@ -142,6 +142,8 @@ class TangramApp {
     this.coachText = '';
     /** 완료 상태 플래그 */
     this.isCompleted = false;
+    /** 7조각 정사각형 등 바로가기에서 넉넉한 스냅 적용 시 */
+    this.customSnapDist = null;
 
     this._cacheDom();
     this._applySavedTheme();
@@ -149,7 +151,7 @@ class TangramApp {
     this._bindVoiceCallbacks();
     this._renderHome();
     this._syncControlButtons();
-    this._updateCoachUI('happy', '안녕! 반짝 칠교놀이에 온 걸 환영해요. 아래에서 마음에 드는 퍼즐을 골라 볼까요?', false);
+    this._updateCoachUI('happy', FIXED_UI_LINES.homeWelcome, false);
   }
 
   _cacheDom() {
@@ -172,6 +174,7 @@ class TangramApp {
       stageTabs: document.getElementById('stage-tabs'),
       puzzleGrid: document.getElementById('puzzle-grid'),
       totalProgressText: document.getElementById('total-progress-text'),
+      squarePlayBtn: document.getElementById('enter-square-btn'),
       freePlayBtn: document.getElementById('enter-free-play-btn'),
 
       playStageBadge: document.getElementById('play-stage-badge'),
@@ -273,8 +276,9 @@ class TangramApp {
     select.innerHTML = '';
 
     const autoOpt = document.createElement('option');
-    autoOpt.value = '';
-    autoOpt.textContent = '✨ 자동 추천 (Microsoft 우선)';
+    autoOpt.value = NEURAL_VOICE_URI;
+    autoOpt.textContent = '✨ Microsoft Neural 내장 (SunHi 여성 / 아이)';
+    if (this.voice.isUsingNeural()) autoOpt.selected = true;
     select.appendChild(autoOpt);
 
     for (const v of this.voice.koVoices) {
@@ -282,7 +286,7 @@ class TangramApp {
       opt.value = v.voiceURI;
       const isMs = (v.name || '').toLowerCase().includes('microsoft');
       opt.textContent = `${isMs ? '[MS] ' : ''}${v.name}`;
-      if (v.voiceURI === this.voice.selectedUri) opt.selected = true;
+      if (!this.voice.isUsingNeural() && v.voiceURI === this.voice.selectedUri) opt.selected = true;
       select.appendChild(opt);
     }
 
@@ -347,19 +351,19 @@ class TangramApp {
       this._populateVoiceList();
       const preview =
         this.voice.persona === 'child'
-          ? '안녕! 이 목소리 어때? 같이 재미있게 칠교놀이 해 보자!'
-          : '안녕하세요! 이 목소리로 함께 천천히 생각하며 퍼즐을 풀어 볼까요?';
+          ? FIXED_UI_LINES.previewChild
+          : FIXED_UI_LINES.previewTeacher;
       this.voice.speak(preview, { force: true });
     });
 
     this.el.voicePreviewTeacher.addEventListener('click', () => {
-      this.voice.speak('안녕하세요! 부엉이 선생님이에요. 함께 천천히 생각해 볼까요?', {
+      this.voice.speak(FIXED_UI_LINES.previewTeacher, {
         force: true,
         persona: 'teacher',
       });
     });
     this.el.voicePreviewChild.addEventListener('click', () => {
-      this.voice.speak('안녕! 나는 친구 또또야! 같이 멋진 모양 만들어 보자!', {
+      this.voice.speak(FIXED_UI_LINES.previewChild, {
         force: true,
         persona: 'child',
       });
@@ -368,6 +372,14 @@ class TangramApp {
     // 페르소나 전환 (선생님 ↔ 친구)
     this.el.personaTeacherBtn.addEventListener('click', () => this._switchPersona('teacher'));
     this.el.personaChildBtn.addEventListener('click', () => this._switchPersona('child'));
+
+    // 7조각 정사각형 맞추기 바로가기 (보조선 ON + 넉넉한 스냅으로 쉽게 시작!)
+    if (this.el.squarePlayBtn) {
+      this.el.squarePlayBtn.addEventListener('click', () => {
+        this.sound.click();
+        this.startPuzzle('fruit-square', { guidedEasy: true });
+      });
+    }
 
     // 자유 상상 공방 입장
     this.el.freePlayBtn.addEventListener('click', () => {
@@ -605,7 +617,7 @@ class TangramApp {
   // ========================================================
   // 퍼즐 시작 / 자유 공방 시작
   // ========================================================
-  startPuzzle(puzzleId) {
+  startPuzzle(puzzleId, { guidedEasy = false } = {}) {
     this._clearTimers();
     this.isFreePlay = false;
     this.isCompleted = false;
@@ -613,7 +625,8 @@ class TangramApp {
     const stage = getStageById(this.currentPuzzle.stage);
 
     this.screen = 'play';
-    this.showGuides = stage.defaultShowGuides;
+    this.showGuides = guidedEasy ? true : stage.defaultShowGuides;
+    this.customSnapDist = guidedEasy ? 0.6 : null;
     this.hintStep = 0;
     this.highlightPieceId = null;
     this.selectedPieceId = null;
@@ -777,6 +790,37 @@ class TangramApp {
   _renderSilhouette() {
     this.el.boardSilhouetteLayer.innerHTML = '';
     if (this.isFreePlay || !this.currentPuzzle) return;
+
+    // 7조각 원목 칠교판(fruit-square)일 때는 둥근 이중 원목 액자 틀을 함께 그려 줍니다!
+    if (this.currentPuzzle.id === 'fruit-square') {
+      const b = getBounds(this.currentPuzzle.slots.map((s) => s.vertices));
+      const padOuter = 0.72 * UNIT;
+      const padInner = 0.34 * UNIT;
+      this.el.boardSilhouetteLayer.appendChild(
+        createSvgEl('rect', {
+          x: b.minX * UNIT - padOuter,
+          y: b.minY * UNIT - padOuter,
+          width: b.width * UNIT + padOuter * 2,
+          height: b.height * UNIT + padOuter * 2,
+          rx: 38,
+          fill: 'var(--color-tray-bg)',
+          stroke: 'var(--color-tray-border)',
+          'stroke-width': 8,
+        })
+      );
+      this.el.boardSilhouetteLayer.appendChild(
+        createSvgEl('rect', {
+          x: b.minX * UNIT - padInner,
+          y: b.minY * UNIT - padInner,
+          width: b.width * UNIT + padInner * 2,
+          height: b.height * UNIT + padInner * 2,
+          rx: 20,
+          fill: 'var(--color-surface)',
+          stroke: 'var(--color-border-strong)',
+          'stroke-width': 3.5,
+        })
+      );
+    }
 
     // 바깥 그림자 윤곽을 겹침 없는 매끈한 하나의 실루엣처럼 보이게 그립니다.
     for (const slot of this.currentPuzzle.slots) {
@@ -1098,8 +1142,9 @@ class TangramApp {
     if (!this.isFreePlay && this.currentPuzzle) {
       // 돌린 순간 딱 맞으면 바로 자석 스냅!
       const stage = getStageById(this.currentPuzzle.stage);
+      const snapDist = this.customSnapDist ?? stage.snapDist;
       const openSlots = this._getOpenSlots();
-      const result = matchSlot(p, openSlots, stage.snapDist * 0.9);
+      const result = matchSlot(p, openSlots, snapDist * 0.9);
       if (result.matched) {
         this._snapPieceToSlot(p, result.slot);
         this._renderAll();
@@ -1133,8 +1178,9 @@ class TangramApp {
 
     if (!this.isFreePlay && this.currentPuzzle) {
       const stage = getStageById(this.currentPuzzle.stage);
+      const snapDist = this.customSnapDist ?? stage.snapDist;
       const openSlots = this._getOpenSlots();
-      const result = matchSlot(p, openSlots, stage.snapDist * 0.9);
+      const result = matchSlot(p, openSlots, snapDist * 0.9);
       if (result.matched) {
         this._snapPieceToSlot(p, result.slot);
         this._renderAll();
@@ -1223,8 +1269,9 @@ class TangramApp {
   _checkSnapAndCoach(p) {
     if (!this.currentPuzzle) return;
     const stage = getStageById(this.currentPuzzle.stage);
+    const snapDist = this.customSnapDist ?? stage.snapDist;
     const openSlots = this._getOpenSlots();
-    const res = matchSlot(p, openSlots, stage.snapDist);
+    const res = matchSlot(p, openSlots, snapDist);
 
     if (res.matched) {
       this._snapPieceToSlot(p, res.slot);
@@ -1369,7 +1416,8 @@ class TangramApp {
     let anchor =
       remaining.find((p) => PIECE_DEFS[p.id].type === this.currentPuzzle.anchorPieceType) ||
       remaining.sort((a, b) => PIECE_DEFS[b.id].area - PIECE_DEFS[a.id].area)[0];
-    const anchorName = anchor ? PIECE_DEFS[anchor.id].label : '조각';
+    const anchorType = anchor ? PIECE_DEFS[anchor.id].type : 'L';
+    const anchorName = PIECE_TYPE_LABELS[anchorType] || '큰 세모';
 
     const res = this.coach.stuckHint(this.currentPuzzle, this.hintStep, anchorName, this.voice.persona);
     this._updateCoachUI(res.mood, res.text, true);

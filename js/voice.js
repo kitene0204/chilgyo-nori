@@ -1,23 +1,28 @@
 /**
  * ============================================================
- * js/voice.js - Microsoft 여성 선생님 · 아이 한국어 음성(TTS) 엔진
+ * js/voice.js - Microsoft Neural 여성 선생님 · 아이 음성 엔진
  * ============================================================
  * 초보자(교육자) 안내:
- * - 브라우저에 내장된 Web Speech API (speechSynthesis)를 사용합니다.
- * - Windows / Edge 환경의 자연스러운 Microsoft 한국어 음성
- *   (SunHi, YuJin, JiMin, SeoHyeon, Heami 등)을 자동으로 찾아 우선 사용합니다!
- * - 'teacher' 모드: 따뜻하고 또렷한 Microsoft 여성 선생님 목소리
- * - 'child' 모드: 밝고 귀여운 초등학생 친구(아이) 목소리
- *   (Microsoft SeoHyeon이 있으면 가장 자연스럽고, 없으면 여성 음성의
- *    높이(pitch)와 속도(rate)를 조절해 사랑스러운 아이 음성으로 들려줍니다.)
+ * - 기본 모드('ms-neural')에서는 edge-tts(ko-KR-SunHiNeural)로 미리
+ *   생성해 앱 안에 내장한 진짜 Microsoft Neural MP3 음성을 재생합니다!
+ *   덕분에 Chrome, Edge, Safari, 전자칠판 어디서나 똑같이
+ *   맑고 다정한 여성 선생님 · 귀여운 아이 친구 목소리가 들립니다.
+ * - 설정 창(🎙️)에서 사용자가 브라우저의 다른 한국어 음성을 직접
+ *   선택하면 Web Speech API(speechSynthesis)로 전환할 수도 있습니다.
  */
 
-const STORAGE_KEY_VOICE = 'chilgyo_voice_settings_v1';
+import { AUDIO_MANIFEST } from './audio-manifest.js';
+import { normalizeSpeechKey } from './socratic.js';
 
-/** 선생님 목소리 우선순위 키워드 */
+const STORAGE_KEY_VOICE = 'chilgyo_voice_settings_v2';
+
+/** 내장 Microsoft Neural 음성 옵션 값 */
+export const NEURAL_VOICE_URI = 'ms-neural';
+
+/** 선생님 목소리 우선순위 키워드 (브라우저 폴백용) */
 const TEACHER_PRIORITY = ['sunhi', 'yujin', 'jimin', 'heami', 'inseo', 'bongjin'];
 
-/** 아이(친구) 목소리 우선순위 키워드 */
+/** 아이(친구) 목소리 우선순위 키워드 (브라우저 폴백용) */
 const CHILD_PRIORITY = ['seohyeon', 'jimin', 'sunhi', 'heami'];
 
 /** 한국어 음성인지 판별 */
@@ -32,9 +37,7 @@ function isMicrosoftVoice(voice) {
   return (voice.name || '').toLowerCase().includes('microsoft');
 }
 
-/**
- * 저장된 음성 설정 불러오기 (없으면 기본값 사용)
- */
+/** 저장된 음성 설정 불러오기 */
 function loadSavedSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_VOICE);
@@ -54,11 +57,13 @@ export class VoiceEngine {
     this.enabled = saved?.enabled ?? true;
     /** 현재 목소리 페르소나: 'teacher' (선생님) | 'child' (친구) */
     this.persona = saved?.persona === 'child' ? 'child' : 'teacher';
-    /** 사용자가 수동 선택한 음성 URI (빈 문자열이면 자동 우선선택) */
-    this.selectedUri = saved?.selectedUri || '';
+    /** 선택된 음성 URI (기본값: 'ms-neural' 내장 Microsoft Neural MP3) */
+    this.selectedUri = saved?.selectedUri || NEURAL_VOICE_URI;
 
-    /** 감지된 전체 한국어 음성 목록 */
+    /** 감지된 전체 브라우저 한국어 음성 목록 (폴백/직접 선택용) */
     this.koVoices = [];
+    /** 현재 재생 중인 HTMLAudioElement */
+    this.currentAudio = null;
     /** 현재 말하고 있는지 여부 */
     this.speaking = false;
 
@@ -72,9 +77,6 @@ export class VoiceEngine {
     }
   }
 
-  /**
-   * 설정을 브라우저 localStorage에 저장합니다.
-   */
   _save() {
     try {
       localStorage.setItem(
@@ -90,16 +92,11 @@ export class VoiceEngine {
     }
   }
 
-  /**
-   * Edge/Chrome은 음성 목록이 비동기로 늦게 로드되므로
-   * voiceschanged 이벤트와 짧은 폴링으로 안정적으로 확보합니다.
-   */
   _initVoices() {
     const refresh = () => {
       const all = window.speechSynthesis.getVoices() || [];
       const ko = all.filter(isKoreanVoice);
 
-      // Microsoft 음성을 상단에 정렬
       ko.sort((a, b) => {
         const msA = isMicrosoftVoice(a) ? 0 : 1;
         const msB = isMicrosoftVoice(b) ? 0 : 1;
@@ -120,7 +117,6 @@ export class VoiceEngine {
       window.speechSynthesis.addEventListener('voiceschanged', refresh);
     }
 
-    // 일부 브라우저에서 이벤트가 늦게 오므로 최대 3초간 200ms 간격 재확인
     let tries = 0;
     const timer = window.setInterval(() => {
       tries += 1;
@@ -130,58 +126,45 @@ export class VoiceEngine {
     }, 200);
   }
 
-  /**
-   * 현재 페르소나에 가장 잘 맞는 한국어 음성을 고릅니다.
-   */
-  pickVoice(persona = this.persona) {
+  /** 내장 Microsoft Neural 음성을 사용 중인지 여부 */
+  isUsingNeural() {
+    return !this.selectedUri || this.selectedUri === NEURAL_VOICE_URI;
+  }
+
+  /** 브라우저 폴백용 한국어 음성 선택 */
+  pickBrowserVoice(persona = this.persona) {
     if (this.koVoices.length === 0) return null;
 
-    // 사용자가 설정 창에서 직접 선택한 음성이 있으면 최우선 적용
-    if (this.selectedUri) {
+    if (!this.isUsingNeural()) {
       const manual = this.koVoices.find((v) => v.voiceURI === this.selectedUri);
       if (manual) return manual;
     }
 
     const priorityList = persona === 'child' ? CHILD_PRIORITY : TEACHER_PRIORITY;
-
-    // 1순위: Microsoft + 우선 이름 키워드
     for (const key of priorityList) {
       const match = this.koVoices.find(
         (v) => isMicrosoftVoice(v) && (v.name || '').toLowerCase().includes(key)
       );
       if (match) return match;
     }
-
-    // 2순위: 아무 Microsoft 한국어 음성
     const anyMs = this.koVoices.find(isMicrosoftVoice);
     if (anyMs) return anyMs;
 
-    // 3순위: 우선 이름 키워드 포함 일반 한국어 음성
     for (const key of priorityList) {
       const match = this.koVoices.find((v) => (v.name || '').toLowerCase().includes(key));
       if (match) return match;
     }
-
-    // 4순위: 첫 번째 한국어 음성
     return this.koVoices[0];
   }
 
-  /**
-   * 음성 이름과 페르소나에 맞춰 가장 자연스러운 속도(rate)·높낮이(pitch)를 계산합니다.
-   */
   getProsody(voice, persona = this.persona) {
     const lowerName = (voice?.name || '').toLowerCase();
-
     if (persona === 'child') {
-      // SeoHyeon 같은 원래 어린/밝은 음성은 살짝만 올리고,
-      // 성인 여성 음성(Heami, SunHi 등)일 때는 귀여운 아이 음역으로 높입니다.
       if (lowerName.includes('seohyeon')) {
         return { rate: 1.02, pitch: 1.18 };
       }
       return { rate: 1.07, pitch: 1.48 };
     }
-
-    // 선생님 모드: 초등 1학년도 또박또박 잘 들리는 따뜻한 여성 목소리
     return { rate: 0.95, pitch: 1.04 };
   }
 
@@ -189,7 +172,10 @@ export class VoiceEngine {
    * 현재 선택된 음성의 읽기 쉬운 설명 이름을 반환합니다.
    */
   getActiveVoiceLabel(persona = this.persona) {
-    const v = this.pickVoice(persona);
+    if (this.isUsingNeural()) {
+      return persona === 'child' ? 'MS Neural · 아이 목소리' : 'MS Neural · SunHi (여성)';
+    }
+    const v = this.pickBrowserVoice(persona);
     if (!v) return '브라우저 기본 한국어';
     const msTag = isMicrosoftVoice(v) ? 'MS · ' : '';
     const cleanName = v.name
@@ -202,15 +188,26 @@ export class VoiceEngine {
     return `${msTag}${cleanName || v.name}`;
   }
 
-  /**
-   * 말하기 중지
-   */
+  /** 재생 중인 MP3 및 speechSynthesis 모두 중지 */
   stop() {
-    if (!this.supported) return;
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // 무시
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.pause();
+        this.currentAudio.currentTime = 0;
+        this.currentAudio.onplay = null;
+        this.currentAudio.onended = null;
+        this.currentAudio.onerror = null;
+      } catch {
+        // 무시
+      }
+      this.currentAudio = null;
+    }
+    if (this.supported) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // 무시
+      }
     }
     if (this.speaking) {
       this.speaking = false;
@@ -218,51 +215,84 @@ export class VoiceEngine {
     }
   }
 
-  /**
-   * 음성 ON/OFF 변경
-   */
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
     if (!this.enabled) this.stop();
     this._save();
   }
 
-  /**
-   * 페르소나 변경 ('teacher' | 'child')
-   */
   setPersona(persona) {
     this.persona = persona === 'child' ? 'child' : 'teacher';
     this._save();
   }
 
-  /**
-   * 사용자가 특정 음성을 직접 지정 (빈 문자열이면 자동 선택)
-   */
   setSelectedUri(uri) {
-    this.selectedUri = uri || '';
+    this.selectedUri = uri || NEURAL_VOICE_URI;
     this._save();
   }
 
   /**
    * 주어진 문장을 한국어 음성으로 읽어 줍니다.
-   * - force가 true면 음성 OFF 상태여도 '미리 듣기'를 위해 재생합니다.
+   * 1순위: 내장 Microsoft Neural MP3 (선생님/아이)
+   * 2순위: 브라우저 Web Speech API 폴백
    */
   speak(text, { force = false, persona = this.persona } = {}) {
-    if (!this.supported) return false;
     if (!this.enabled && !force) return false;
 
-    const cleanText = String(text || '')
-      .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!cleanText) return false;
+    const cleanKey = normalizeSpeechKey(text);
+    if (!cleanKey) return false;
 
+    this.stop();
+
+    // 1순위: 내장 Microsoft Neural MP3 재생
+    if (this.isUsingNeural()) {
+      const mp3Url = AUDIO_MANIFEST?.[persona]?.[cleanKey];
+      if (mp3Url && typeof Audio !== 'undefined') {
+        const audio = new Audio(mp3Url);
+        this.currentAudio = audio;
+
+        audio.onplay = () => {
+          this.speaking = true;
+          if (typeof this.onStart === 'function') this.onStart(persona);
+        };
+        audio.onended = () => {
+          if (this.currentAudio === audio) this.currentAudio = null;
+          this.speaking = false;
+          if (typeof this.onEnd === 'function') this.onEnd(persona);
+        };
+        audio.onerror = () => {
+          if (this.currentAudio === audio) this.currentAudio = null;
+          this.speaking = false;
+          if (typeof this.onEnd === 'function') this.onEnd(persona);
+          // MP3 로드 실패 시 브라우저 음성으로 자동 폴백
+          this._speakWithBrowser(cleanKey, persona);
+        };
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            // 브라우저 자동재생 정책 등으로 막힌 경우 조용히 종료 (다음 클릭 시 재생됨)
+            if (this.currentAudio === audio) this.currentAudio = null;
+            this.speaking = false;
+            if (typeof this.onEnd === 'function') this.onEnd(persona);
+          });
+        }
+        return true;
+      }
+    }
+
+    // 2순위: 브라우저 speechSynthesis 폴백
+    return this._speakWithBrowser(cleanKey, persona);
+  }
+
+  _speakWithBrowser(cleanText, persona) {
+    if (!this.supported) return false;
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(cleanText);
       utter.lang = 'ko-KR';
 
-      const voice = this.pickVoice(persona);
+      const voice = this.pickBrowserVoice(persona);
       if (voice) utter.voice = voice;
 
       const { rate, pitch } = this.getProsody(voice, persona);
