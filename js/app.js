@@ -431,8 +431,12 @@ class TangramApp {
       this._returnSelectedToTray();
     });
 
-    // 보드 빈 곳 클릭 시 조각 선택 해제
+    // 보드 빈 곳 클릭 시 조각 선택 해제 & 우클릭 기본 메뉴 차단
+    this.el.boardSvg.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
     this.el.boardSvg.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) return;
       if (e.target === this.el.boardSvg || e.target.closest('#board-silhouette-layer') || e.target.closest('#board-grid-layer')) {
         this._selectPiece(null);
       }
@@ -663,7 +667,7 @@ class TangramApp {
     this.el.playStageBadge.textContent = `${stage.emoji} ${stage.name}`;
     this.el.playTitle.textContent = `${this.currentPuzzle.emoji} ${this.currentPuzzle.title}`;
     this.el.boardCaption.textContent = this.currentPuzzle.story;
-    this.el.trayHint.textContent = '조각을 끌어 그림자 위에 놓아 봐요! (톡 두 번 누르면 돌아가요)';
+    this.el.trayHint.textContent = '조각을 끌어 놓아 봐요! (좌클릭 ↻ 오른쪽 · 우클릭 ↺ 왼쪽 회전)';
 
     this._syncPlayToolbar();
     this._setupBoardSvg();
@@ -702,7 +706,7 @@ class TangramApp {
     this.el.playStageBadge.textContent = '🎨 상상 가득';
     this.el.playTitle.textContent = '자유 상상 공방';
     this.el.boardCaption.textContent = '일곱 조각으로 동물, 집, 자동차 무엇이든 자유롭게 만들어 보세요!';
-    this.el.trayHint.textContent = '조각을 보드로 끌어 자유롭게 꾸며 보세요! 완성하면 사진으로 저장할 수 있어요.';
+    this.el.trayHint.textContent = '조각을 끌어 자유롭게 꾸며 보세요! (좌클릭 ↻ · 우클릭 ↺ 회전)';
 
     this._syncPlayToolbar();
     this._setupBoardSvg();
@@ -1034,6 +1038,18 @@ class TangramApp {
     const p = this.pieces.find((item) => item.id === pieceId);
     if (!p || p.locked) return;
 
+    // 우클릭 → 반시계 방향(-45°) 즉시 회전!
+    if (e.button === 2) {
+      this._resetIdleTimer();
+      this.selectedPieceId = pieceId;
+      if (this.highlightPieceId === pieceId) this.highlightPieceId = null;
+      this._rotateSelected(-45);
+      return;
+    }
+
+    // 마우스 휠 클릭 등 보조 버튼은 무시
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
     this.sound.pick();
     this._resetIdleTimer();
     this.selectedPieceId = pieceId;
@@ -1088,17 +1104,9 @@ class TangramApp {
       return;
     }
 
-    // 더블탭 / 더블클릭 감지 → 보드 위 조각을 톡 두 번 누르면 45° 회전!
+    // 보드 위 조각을 좌클릭(제자리 클릭/탭) → 시계 방향(+45°) 즉시 회전!
     if (!ds.fromTray && !ds.moved) {
-      const now = Date.now();
-      if (this.lastTapInfo.id === p.id && now - this.lastTapInfo.time < 340) {
-        this.lastTapInfo = { id: null, time: 0 };
-        this._rotateSelected(45);
-        return;
-      }
-      this.lastTapInfo = { id: p.id, time: now };
-      this._renderBoardPieces();
-      this._positionFloatingToolbar();
+      this._rotateSelected(45);
       return;
     }
 
