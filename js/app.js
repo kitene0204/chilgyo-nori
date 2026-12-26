@@ -822,19 +822,37 @@ class TangramApp {
       );
     }
 
-    // 바깥 그림자 윤곽을 겹침 없는 매끈한 하나의 실루엣처럼 보이게 그립니다.
+    // 2겹 통짜 실루엣 기법:
+    // 1층(아래)에 두꺼운 테두리를 그리고, 2층(위)을 채움색으로 덮으면
+    // 보조선 OFF 시 조각 사이의 안쪽 경계선이 1px도 보이지 않고 바깥 윤곽선만 매끈하게 남습니다!
+    const outlineGroup = createSvgEl('g', { class: 'silhouette-outline-group' });
+    const fillGroup = createSvgEl('g', { class: 'silhouette-fill-group' });
+
     for (const slot of this.currentPuzzle.slots) {
       const pts = verticesToSvgPoints(slot.vertices);
-      this.el.boardSilhouetteLayer.appendChild(
+      outlineGroup.appendChild(
+        createSvgEl('polygon', {
+          points: pts,
+          fill: 'var(--silhouette-stroke)',
+          stroke: 'var(--silhouette-stroke)',
+          'stroke-width': 6,
+          'stroke-linejoin': 'round',
+        })
+      );
+      fillGroup.appendChild(
         createSvgEl('polygon', {
           points: pts,
           fill: 'var(--silhouette-fill)',
-          stroke: 'var(--silhouette-stroke)',
-          'stroke-width': 3,
+          // 안티앨리어싱으로 생길 수 있는 0.5px 실선 틈까지 완벽하게 메웁니다.
+          stroke: 'var(--silhouette-fill)',
+          'stroke-width': 1,
           'stroke-linejoin': 'round',
         })
       );
     }
+
+    this.el.boardSilhouetteLayer.appendChild(outlineGroup);
+    this.el.boardSilhouetteLayer.appendChild(fillGroup);
   }
 
   _renderGuides() {
